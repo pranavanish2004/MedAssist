@@ -1,0 +1,87 @@
+{
+  "description": "Hand-labelled retrieval cases for the bundled synthetic MX-500 service manual. expected_pages are 1-based PDF pages.",
+  "cases": [
+    {
+      "id": "specs-temp",
+      "question": "What is the operating temperature range of the MX-500?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [3],
+      "expected_terms": ["5 to 40"]
+    },
+    {
+      "id": "code-e101",
+      "question": "What does error code E-101 mean?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [5],
+      "expected_terms": ["occlusion"]
+    },
+    {
+      "id": "code-e102",
+      "question": "How do I troubleshoot an air-in-line alarm?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [5, 6],
+      "expected_terms": ["air-in-line"]
+    },
+    {
+      "id": "maint-12m",
+      "question": "Which maintenance tasks are required every 12 months?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [7],
+      "expected_terms": ["12 months"]
+    },
+    {
+      "id": "maint-6m",
+      "question": "What has to be done during the 6 month preventive maintenance visit?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [7],
+      "expected_terms": ["6 months"]
+    },
+    {
+      "id": "cleaning",
+      "question": "Which disinfectants are approved for cleaning the pump housing?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [8],
+      "expected_terms": ["isopropyl"]
+    },
+    {
+      "id": "battery-runtime",
+      "question": "How long does the battery last and how long does recharging take?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [3],
+      "expected_terms": ["6 hours"]
+    },
+    {
+      "id": "self-test",
+      "question": "What happens during the power-on self-test?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [4],
+      "expected_terms": ["self-test"]
+    },
+    {
+      "id": "battery-part",
+      "question": "What is the part number of the replacement battery pack?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [3, 7, 9],
+      "expected_terms": ["BP-500"]
+    },
+    {
+      "id": "safety-electrical",
+      "question": "What safety warning applies before opening the power supply enclosure?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [10],
+      "expected_terms": ["hazardous voltage"]
+    },
+    {
+      "id": "replacement-fuse",
+      "question": "What fuse type does the AC inlet use?",
+      "expected_document": "MX-500_Infusion_Pump_Service_Manual.pdf",
+      "expected_pages": [9],
+      "expected_terms": ["2 a time-lag"]
+    },
+    {
+      "id": "no-match",
+      "question": "What is the firmware checksum algorithm used by the MX-900 ventilator?",
+      "expect_no_match": true
+    }
+  ]
+}
