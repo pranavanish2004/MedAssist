@@ -26,3 +26,5 @@ pip_install.log
 .idea/
 .DS_Store
 Thumbs.db
+
+data/samples/
