@@ -8,11 +8,18 @@ and safety instructions. Every answer is retrieved from the indexed documentatio
 document + page citations. When the manuals do not contain the answer, MedAssist refuses instead
 of guessing.
 
+### 🔗 Live demo: **[medassist-rag.streamlit.app](https://medassist-rag.streamlit.app/)**
+
+The hosted demo runs on a bundled synthetic MX-500 infusion-pump manual (indexed automatically on
+start). Try *"What does error code E-101 mean?"*, then *"How do I clear it?"*, or a question the
+manual does not cover. The evaluation numbers below also include a real 286-page Philips IntelliVue
+MP5 service manual, which is not published here for copyright reasons.
+
+[![Live demo](https://img.shields.io/badge/Live%20demo-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://medassist-rag.streamlit.app/)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-0B2545)
 ![Streamlit](https://img.shields.io/badge/Streamlit-1.66-0B2545)
 ![ChromaDB](https://img.shields.io/badge/Vector%20store-ChromaDB-1B4965)
 ![Tests](https://img.shields.io/badge/tests-pytest-0F7B4F)
-![CI](https://img.shields.io/badge/CI-GitHub%20Actions-0F7B4F)
 
 > MedAssist is a **technical documentation assistant**, not a medical diagnosis system. It does not
 > provide clinical or patient-care advice. See [Safety disclaimer](#safety-disclaimer).
@@ -217,7 +224,7 @@ sequenceDiagram
 | Reranking | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Optional second stage |
 | LLM | Gemini via `google-genai` 1.75 | Grounded generation with system instructions |
 | Config | python-dotenv | `.env` based secrets |
-| Tests / CI | pytest + GitHub Actions | Unit, integration and benchmark gates |
+| Tests | pytest | Unit, integration and benchmark tests |
 
 ---
 
@@ -232,7 +239,6 @@ medassist-rag/
 ├── pytest.ini
 ├── .env.example               # every supported variable, safe defaults
 ├── .gitignore                 # excludes .env, secrets, vector index, uploads, metrics
-├── .github/workflows/ci.yml   # tests + retrieval/answer benchmarks on every push
 ├── .streamlit/config.toml     # white/navy theme, 150 MB upload limit
 ├── .streamlit/secrets.toml.example  # Streamlit Cloud secrets template
 ├── ingestion/
@@ -566,8 +572,8 @@ python -m pytest                      # full suite
 python -m pytest tests/test_answers.py -v
 ```
 
-The same suite, plus the retrieval and answer benchmarks on the demo manual, runs on every push in
-GitHub Actions (`.github/workflows/ci.yml`, CPU-only PyTorch, no API key needed).
+`RUN_FULL_TEST.ps1` (Windows) runs the whole suite plus an app smoke test, the retrieval audit and
+the answer benchmark, and writes everything to `test_results.txt`.
 
 | Required scenario | Test |
 |---|---|
