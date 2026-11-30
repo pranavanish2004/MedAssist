@@ -36,7 +36,7 @@ MP5 service manual, which is not published here for copyright reasons.
 | **Vector store** | ChromaDB (persistent, local) |
 | **Embeddings** | Sentence Transformers `all-MiniLM-L6-v2` (CPU-friendly) |
 | **Keyword search** | BM25 (`rank_bm25`) with error-code-aware tokenisation |
-| **Frontend** | Streamlit, white/navy healthcare theme, six pages |
+| **Frontend** | Streamlit |
 
 ---
 
