@@ -11,7 +11,8 @@ of guessing.
 ![Python](https://img.shields.io/badge/Python-3.10%2B-0B2545)
 ![Streamlit](https://img.shields.io/badge/Streamlit-1.66-0B2545)
 ![ChromaDB](https://img.shields.io/badge/Vector%20store-ChromaDB-1B4965)
-![Tests](https://img.shields.io/badge/tests-42%20passing-0F7B4F)
+![Tests](https://img.shields.io/badge/tests-pytest-0F7B4F)
+![CI](https://img.shields.io/badge/CI-GitHub%20Actions-0F7B4F)
 
 > MedAssist is a **technical documentation assistant**, not a medical diagnosis system. It does not
 > provide clinical or patient-care advice. See [Safety disclaimer](#safety-disclaimer).
@@ -23,7 +24,7 @@ of guessing.
 | | |
 |---|---|
 | **Product** | MedAssist — medical device documentation intelligence |
-| **Skill demonstrated** | Hybrid RAG (dense + BM25 + RRF), grounding validation, source attribution, LLM integration, evaluation |
+| **Skill demonstrated** | Hybrid RAG (dense + BM25 + RRF), grounding validation, source attribution, multi-turn query rewriting, device scoping, LLM integration, end-to-end evaluation |
 | **LLM** | Gemini (`google-genai`), configurable model; extractive fallback when no key is configured |
 | **Vector store** | ChromaDB (persistent, local) |
 | **Embeddings** | Sentence Transformers `all-MiniLM-L6-v2` (CPU-friendly) |
@@ -97,11 +98,35 @@ grounding layer that can refuse to answer, and mandatory citations in a structur
   appended.
 - Clinical/patient-care questions are flagged as out of scope.
 
-### 7. Evaluation dashboard
+### 7. Multi-turn chat (follow-up questions)
+- "What does E-101 mean?" followed by "How do I clear it?" works: follow-ups are rewritten into a
+  standalone question ("How do I clear error code E-101?") before retrieval.
+- With Gemini, the rewrite is a separate, temperature-0 call that is told to resolve references only
+  and never answer or add facts; the output is rejected if it looks like an answer.
+- Without Gemini (or if the rewrite fails) a deterministic fallback carries the previous question's
+  device names and codes into the search. Standalone questions skip the step entirely.
+- The chat shows how a follow-up was interpreted, so a wrong reading is visible.
+
+### 8. Multi-manual device scoping
+- A **Search in** selector (chat, maintenance, error codes) restricts retrieval to one manual; the
+  filter is applied inside ChromaDB (`where` on `doc_id`) and inside every BM25/coverage/phrase list.
+- **Automatic scoping**: if the question names a model number or code (`MX-500`, `E-101`) that only
+  one indexed manual mentions, only that manual is searched. This removes the "right topic, wrong
+  device" failure where a temperature question about one pump is answered from another device's
+  specification page. Disable with `AUTO_SCOPE_DOCUMENTS=false`.
+- Documents can be given readable display names (Upload → *Rename a document*), used in citations
+  and selectors without re-indexing.
+
+### 9. Evaluation
 - Live runtime metrics only: documents, chunks, queries processed, retrieval/generation latency
   (avg + p95), passage scores, grounding rate, most-cited sources, persisted in `data/metrics.json`.
-- Benchmark runner for 12 hand-labelled cases (`evaluation/eval_questions.json`) computing
-  hit-rate@k and MRR against expected pages, with a CLI that exits non-zero below a threshold.
+- **Retrieval benchmark**: 45 hand-labelled cases over two manuals, hit-rate@k (recall@k) and MRR
+  against expected pages; the CLI exits non-zero below a threshold.
+- **Answer benchmark** (`evaluation/answer_eval.py`): runs the same cases through the full pipeline
+  and scores what the user sees — citation precision (cited pages that are expected pages),
+  citation hit rate, refusal accuracy on unanswerable questions, answer rate, end-to-end latency,
+  and optionally an LLM-judged **faithfulness** score (share of cited claims supported by the cited
+  passage). Benchmark runs never pollute the runtime metrics.
 
 ---
 
@@ -192,7 +217,7 @@ sequenceDiagram
 | Reranking | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Optional second stage |
 | LLM | Gemini via `google-genai` 1.75 | Grounded generation with system instructions |
 | Config | python-dotenv | `.env` based secrets |
-| Tests | pytest | 42 tests |
+| Tests / CI | pytest + GitHub Actions | Unit, integration and benchmark gates |
 
 ---
 
@@ -206,8 +231,10 @@ medassist-rag/
 ├── requirements.txt
 ├── pytest.ini
 ├── .env.example               # every supported variable, safe defaults
-├── .gitignore                 # excludes .env, vector index, uploads, metrics
+├── .gitignore                 # excludes .env, secrets, vector index, uploads, metrics
+├── .github/workflows/ci.yml   # tests + retrieval/answer benchmarks on every push
 ├── .streamlit/config.toml     # white/navy theme, 150 MB upload limit
+├── .streamlit/secrets.toml.example  # Streamlit Cloud secrets template
 ├── ingestion/
 │   ├── pdf_loader.py          # PyMuPDF extraction, page metadata, SHA-256
 │   ├── chunker.py             # page-bounded chunking (LangChain splitter)
@@ -216,17 +243,21 @@ medassist-rag/
 ├── retrieval/
 │   ├── schema.py              # RetrievedPassage (scores, citation helpers)
 │   ├── vector_search.py       # dense retrieval
-│   ├── keyword_search.py      # BM25, error-code extraction, lexical coverage
-│   ├── hybrid_search.py       # RRF fusion
+│   ├── keyword_search.py      # BM25, coverage, phrases, error codes, document filters
+│   ├── query_analysis.py      # identifiers, alarm labels, intents, evidence signals
+│   ├── hybrid_search.py       # multi-scale RRF fusion, device scoping, diagnostics
 │   └── reranker.py            # optional cross-encoder
 ├── generation/
 │   ├── prompts.py             # restricted system prompt + task prompts
-│   ├── gemini.py              # API client, error mapping
+│   ├── gemini.py              # API client, retries, error mapping
+│   ├── followup.py            # follow-up question rewriting (Gemini + deterministic fallback)
 │   └── grounding.py           # evidence gate, citation/safety validation, extractive fallback
 ├── evaluation/
 │   ├── rag_metrics.py         # runtime metrics recorder (JSON persisted)
 │   ├── test_retrieval.py      # hit-rate / MRR benchmark CLI + runner
-│   └── eval_questions.json    # 12 hand-labelled cases
+│   ├── answer_eval.py         # end-to-end citation / refusal / faithfulness benchmark
+│   ├── eval_questions.json    # 12 hand-labelled cases (demo manual)
+│   └── eval_mp5_questions.json # 33 hand-labelled cases (Philips IntelliVue MP5 manual)
 ├── ui/
 │   ├── theme.py               # CSS, metric cards, answer/source rendering
 │   ├── dashboard.py
@@ -237,11 +268,13 @@ medassist-rag/
 │   └── evaluation.py
 ├── scripts/
 │   ├── generate_sample_manual.py   # builds the synthetic MX-500 demo PDF
-│   └── index_sample_manual.py      # CLI ingestion
-├── tests/                     # 42 pytest tests
+│   ├── index_sample_manual.py      # CLI ingestion (generates the demo PDF if missing)
+│   ├── retrieval_audit.py          # before/after + fusion ablation over both datasets
+│   └── retrieval_diagnostics.py    # per-list rankings and gate signals for one question
+├── tests/                     # pytest suite (ingestion, retrieval, grounding, follow-ups, scoping, evals)
 ├── data/
 │   ├── .gitkeep
-│   └── samples/MX-500_Infusion_Pump_Service_Manual.pdf
+│   └── samples/               # demo PDF, generated on demand (git-ignored)
 └── docs/screenshots/
 ```
 
@@ -303,17 +336,35 @@ from source code, and `.env` is git-ignored.
 | Variable | Default | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` | *(empty)* | Enables synthesised answers. Empty ⇒ extractive mode |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Generation model |
+| `GEMINI_MODEL` | `gemini-3.5-flash` | Generation model |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.5-flash-lite` | Tried once when the main model is overloaded (503), rate-limited or times out; empty disables |
 | `GEMINI_TEMPERATURE` | `0.2` | Lower = more literal |
 | `GEMINI_MAX_OUTPUT_TOKENS` | `1200` | Answer length cap |
-| `GEMINI_TIMEOUT_SECONDS` | `60` | Request timeout |
+| `GEMINI_TIMEOUT_SECONDS` | `45` | Per-request timeout (the follow-up rewrite uses 20 s) |
+| `GEMINI_MAX_ATTEMPTS` | `3` | Attempts for rate-limit/5xx/timeout failures |
+| `GEMINI_RETRY_BASE_DELAY` / `GEMINI_RETRY_MAX_DELAY` | `1.5` / `12` | Exponential backoff bounds (seconds) |
+| `GEMINI_TOTAL_TIMEOUT_SECONDS` | `240` | Overall retry budget per question |
 | `CHUNK_SIZE` | `700` | Characters per chunk |
 | `CHUNK_OVERLAP` | `120` | Overlap between chunks |
 | `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Embedding model |
-| `VECTOR_TOP_K` / `KEYWORD_TOP_K` | `8` / `8` | Candidates per retriever |
+| `VECTOR_TOP_K` / `KEYWORD_TOP_K` | `20` / `20` | Candidates per retriever (the audit machine used `8`) |
 | `HYBRID_TOP_K` | `6` | Passages sent to the LLM |
-| `RRF_K` | `60` | RRF constant |
+| `FUSION_STRATEGY` | `multi_scale_rrf` | `multi_scale_rrf` \| `rrf` \| `score` |
+| `RRF_K` | `60` | RRF constant (second scale is fixed at k=1) |
+| `BEST_RANK_WEIGHT` | `0.3` | Weight of the k=1 scale |
 | `VECTOR_WEIGHT` / `KEYWORD_WEIGHT` | `1.0` / `1.0` | Retrieval fusion weights |
+| `COVERAGE_WEIGHT` | `1.2` | IDF-weighted coverage list (finds terse table rows) |
+| `EXPANSION_WEIGHT` | `0.7` | Intent-expanded BM25 list |
+| `PHRASE_WEIGHT` | `1.0` | Adjacent-term phrase list |
+| `IDENTIFIER_BOOST` | `0.6` | Re-rank boost for a selective model/part number |
+| `MAX_CHUNKS_PER_PAGE` | `2` | Page diversification cap |
+| `CONTEXT_NEIGHBOUR_CHUNKS` | `1` | Neighbour chunks added around each hit |
+| `AUTO_SCOPE_DOCUMENTS` | `true` | Search only the manual that mentions a named model/code |
+| `ENABLE_FOLLOWUP_REWRITE` | `true` | Rewrite follow-up questions using the chat history |
+| `FOLLOWUP_HISTORY_TURNS` | `3` | Previous turns considered for a rewrite |
+| `AUTO_INDEX_DEMO` | `true` | Index the demo manual on first start if the knowledge base is empty |
+| `REQUIRE_KNOWN_IDENTIFIERS` | `true` | Refuse when a named device/code is absent from the evidence |
+| `REQUIRE_DISTINCTIVE_TERM` | `true` | Refuse when only generic words matched |
 | `ENABLE_RERANKER` | `false` | Cross-encoder second stage |
 | `RERANKER_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Reranker model |
 | `MIN_RETRIEVAL_SCORE` | `0.25` | Minimum best-passage cosine to answer |
@@ -348,11 +399,12 @@ model loads on the first query or upload.
 
 ### Demo data (optional)
 
-A synthetic, non-copyrighted 10-page service manual for a fictional infusion pump is included so the
-app can be tried immediately:
+A synthetic, non-copyrighted 10-page service manual for a fictional infusion pump is generated and
+indexed automatically on first start when the knowledge base is empty (`AUTO_INDEX_DEMO=true`), so
+the app — including a fresh deployment — can be tried immediately. To do it manually:
 
 ```bash
-python scripts/index_sample_manual.py      # index data/samples/MX-500_...pdf
+python scripts/index_sample_manual.py      # generates (if needed) and indexes the demo PDF
 ```
 
 Controls: **Upload Documents → Index demo manual**, or upload your own PDF.
@@ -362,42 +414,116 @@ Controls: **Upload Documents → Index demo manual**, or upload your own PDF.
 | Page | What it does |
 |---|---|
 | **Dashboard** | Live index + query metrics, document library, pipeline configuration, recent queries |
-| **Upload Documents** | Multi-PDF ingestion, chunk settings, duplicate detection, delete documents |
-| **Ask Medical Manuals** | Chat over the manuals, citation table, retrieved passages with scores |
-| **Error Code Intelligence** | Exact-code lookup, documented description + procedure, refusal for unknown codes |
-| **Maintenance Assistant** | Documented schedules/procedures with safety escalation |
-| **RAG Evaluation** | Runtime latency/score charts, citation leaderboard, benchmark runner |
+| **Upload Documents** | Multi-PDF ingestion, chunk settings, duplicate detection, document renaming (deletion is on the Dashboard) |
+| **Ask Medical Manuals** | Multi-turn chat with follow-up rewriting, per-manual scoping, citation table, passages with scores |
+| **Error Code Intelligence** | Exact-code lookup scoped to a manual, documented description + procedure, refusal for unknown codes |
+| **Maintenance Assistant** | Documented schedules/procedures with safety escalation, per-manual scoping |
+| **RAG Evaluation** | Runtime latency/score charts, citation leaderboard, retrieval benchmark, answer-quality benchmark |
 
 ---
 
 ## Evaluation results
 
-All numbers below were produced by this repository, on the bundled 10-page demo manual
-(Python 3.12, CPU, `all-MiniLM-L6-v2`, 18 chunks).
+All numbers below were produced by this repository (Python 3.12, CPU, `all-MiniLM-L6-v2`) on the
+bundled 10-page demo manual (18 chunks) and the 286-page Philips IntelliVue MP5 service manual
+(705 chunks).
 
 ### Retrieval benchmark
 
-Dataset: `evaluation/eval_questions.json` — 12 hand-labelled cases (11 positive, 1 intentionally
-unanswerable), scored against expected PDF pages.
+Two datasets, scored against expected PDF pages:
 
-| Configuration | Hit rate @5 | MRR | Avg retrieval |
-|---|---|---|---|
-| Hybrid RRF (default) | **12/12 (100%)** | **0.892** | 2.36 s* |
-| Hybrid RRF + cross-encoder | 12/12 (100%) | 0.944 | 4.72 s* |
+- `evaluation/eval_questions.json` — 12 hand-labelled cases on the bundled 10-page demo manual
+  (11 positive, 1 intentionally unanswerable).
+- `evaluation/eval_mp5_questions.json` — 33 hand-labelled cases on the 286-page Philips IntelliVue
+  MP5 service manual across 11 categories (functionality, specifications, error codes, alarms,
+  speaker/hardware troubleshooting, battery, ECG, preventive maintenance, tables, paraphrases,
+  unsupported).
 
-\* Averaged over the benchmark run, which includes the one-time model warm-up on the first query.
-Steady-state retrieval after warm-up measured **20–50 ms** for the same queries.
+Combined: 41 positive + 4 unanswerable cases.
+
+| Configuration | Hit@5 | MRR@5 | Unanswerable rejected | Wrong-manual top-1 |
+|---|---|---|---|---|
+| Baseline (vector + BM25 top-8, plain RRF, similarity gate) | 88% | 0.676 | 0% | 5% |
+| RRF over the five lists, coverage 0.8 | 88% | 0.733 | 100% | 5% |
+| RRF, coverage 1.2 / 1.5 / 2.0 | 88 / 88 / 88% | 0.733 / 0.728 / 0.729 | 100% | 5 / 5 / 7% |
+| Normalised-score fusion | 90% | 0.779 | 100% | 0% |
+| **Multi-scale RRF (k=60 + k=1, λ=0.3), coverage 1.2** | **95%** | **0.788** | **100%** | 7% |
+
+These rows were measured before automatic device scoping was added. The current default adds
+scoping on top of multi-scale RRF; `python -m scripts.retrieval_audit` prints it as `improved`
+next to `improved_no_scope`, which isolates the effect of scoping on the wrong-manual rate.
+
+Per dataset (baseline → default): MP5 hit@5 90% → **97%**, MRR 0.640 → **0.787**; demo manual
+82% → **91%**, MRR 0.773 → **0.791**.
+
+Warm retrieval latency (90 queries, CPU, `all-MiniLM-L6-v2`): **avg 91 ms · p50 85 ms · p95
+135 ms**. The baseline was ~120 ms average with a similar tail; the extra ranked lists cost
+little because BM25, coverage and phrase scoring all reuse one in-memory index.
+
+#### Why multi-scale RRF
+
+Plain RRF at k=60 rewards chunks that appear in several lists at modest ranks and can bury a
+chunk that a single retriever ranks first — typically a one-row table entry or an exact alarm
+label. Adding the k=1 scale keeps that top-of-list evidence competitive without discarding the
+consensus signal. Normalised-score fusion scores better on MRR for the small demo manual but
+loses recall on the 286-page manual, because cosine and BM25 scores are not calibrated against
+each other. Set `FUSION_STRATEGY=score` (or `rrf`) to compare.
 
 Reproduce:
 
 ```bash
-python -m evaluation.test_retrieval
-python -m evaluation.test_retrieval --no-rerank --min-hit-rate 0.9
-python -m evaluation.test_retrieval --top-k 3 --json
+python -m scripts.retrieval_audit                 # baseline + every fusion/weight profile
+python -m scripts.retrieval_audit --profile improved --failures
+python -m scripts.retrieval_audit --latency
+python -m scripts.retrieval_diagnostics --answer "What does SPEAKER MALFUNCTION mean?"
+python -m evaluation.test_retrieval --dataset evaluation/eval_mp5_questions.json --no-rerank
 ```
+
+`scripts.retrieval_diagnostics` prints each ranked list (vector, BM25, intent-expanded BM25,
+IDF-coverage, phrases), the fused ranking, the query plan and the evidence signals the grounding
+gate sees, so a bad answer can be attributed to ingestion, ranking or gating.
 
 The CLI exits with a non-zero status when hit-rate falls below `--min-hit-rate` (default 0.70), so it
 can gate CI.
+
+### Answer benchmark (end to end)
+
+The retrieval benchmark checks that the right page is *retrieved*; the answer benchmark checks
+what the user is actually shown. Each case goes through `engine.ask` — retrieval, grounding gate,
+Gemini, citation validation — and the cited `[S#]` passages are compared with the expected pages.
+
+```bash
+python -m evaluation.answer_eval                                          # demo manual
+python -m evaluation.answer_eval --dataset evaluation/eval_questions.json \
+       --dataset evaluation/eval_mp5_questions.json --judge --delay 4 --json report.json
+```
+
+| Metric | Definition |
+|---|---|
+| Citation precision | cited passages on an expected page ÷ all cited passages |
+| Citation hit rate | answered questions with at least one citation on an expected page |
+| Refusal accuracy | unanswerable questions that were refused |
+| Answer rate | answerable questions that were answered (not refused) |
+| Faithfulness (`--judge`) | cited claims a Gemini judge finds supported by the cited passage |
+
+**Latest run (30 Nov 2026, both manuals, 45 cases).** Gemini was overloaded and then hit the
+free-tier daily quota during the run, so every answer fell back to extractive mode; these numbers
+therefore describe retrieval + grounding, not Gemini's citation behaviour:
+
+| Answer rate | Refusal accuracy | Citation hit rate | Citation precision (extractive, top-3) |
+|---|---|---|---|
+| 97.6% (40/41) | 100% (4/4) | 90% | 35% |
+
+Re-run with `--judge` on a day with Gemini quota to measure model citation precision and
+faithfulness.
+
+The **RAG Evaluation** page's retrieval benchmark on both datasets with automatic device scoping
+(top-5): **hit rate 96% (43/45), MRR 0.81**, warm retrieval ≈40 ms.
+
+`--delay` spaces requests to stay under free-tier Gemini rate limits. Without a key the pipeline
+runs in extractive mode (always cites the top three passages), so citation precision then measures
+retrieval precision rather than the model's citation behaviour. The same benchmark runs from the
+**RAG Evaluation** page.
 
 ### Behavioural checks (from the test suite)
 
@@ -408,12 +534,25 @@ can gate CI.
 - Duplicate PDF upload → skipped, chunk count unchanged.
 - Gemini failure (simulated) → extractive fallback with citations, no crash.
 - Uncited dangerous instruction → blocked by the safety validator.
+- "How do I clear it?" after an E-101 question → rewritten to include E-101, answered from the
+  alarm pages.
+- Two manuals indexed, question names one model → only that manual is searched; an explicit
+  manual selection never returns passages from another manual.
 
 ### Notes on tuning
 
 - `MIN_RETRIEVAL_SCORE` is model-dependent. `all-MiniLM-L6-v2` places relevant manual passages
   around 0.25–0.60; higher-quality models shift this. Lower it if legitimate questions are refused,
   raise it for stricter grounding.
+- `COVERAGE_WEIGHT` controls the IDF-weighted coverage list, which is what finds short table rows
+  and terse specification lines that BM25 length-normalisation buries. `BEST_RANK_WEIGHT` controls
+  how much a single retriever's #1 hit is trusted; `0.3` measured best across both manuals.
+- `IDENTIFIER_BOOST` only applies to *selective* model/part numbers (rare in the corpus and
+  containing a digit). Manufacturer and product-family names are ignored on purpose: boosting
+  every page that mentions "Philips" just drowns the page that holds the answer.
+- `REQUIRE_KNOWN_IDENTIFIERS` / `REQUIRE_DISTINCTIVE_TERM` are the evidence-based refusals. They
+  do not lower any similarity threshold: a question naming a device or code that appears nowhere
+  in the evidence, or matched only on generic words such as "monitor", is refused.
 - The reranker is **off by default**: it improved benchmark MRR but occasionally promoted a less
   relevant passage on conversational queries, and it adds latency. Compare with the runner above
   before enabling.
@@ -423,11 +562,12 @@ can gate CI.
 ## Testing
 
 ```bash
-python -m pytest                      # 42 tests
+python -m pytest                      # full suite
 python -m pytest tests/test_answers.py -v
 ```
 
-Result on this machine: **42 passed**.
+The same suite, plus the retrieval and answer benchmarks on the demo manual, runs on every push in
+GitHub Actions (`.github/workflows/ci.yml`, CPU-only PyTorch, no API key needed).
 
 | Required scenario | Test |
 |---|---|
@@ -438,6 +578,9 @@ Result on this machine: **42 passed**.
 | 5. Duplicate upload | `test_ingestion.py::test_duplicate_upload_is_skipped` |
 | 6. Page-level citations | `test_ingestion.py::test_chunks_keep_document_and_page_metadata`, `test_answers.py::test_page_level_citation_matches_content` |
 | 7. API failures and invalid input | `test_answers.py::test_gemini_failure_falls_back_to_extractive`, `test_ingestion.py::test_invalid_pdfs_raise`, `test_ingestion.py::test_pdf_without_text_layer_is_rejected` |
+| 8. Follow-up questions | `test_followup.py` (rewrite, fallback, standalone pass-through, engine follow-up) |
+| 9. Multiple manuals | `test_scoping.py` (explicit scope, automatic scope, error-code scope, renaming) |
+| 10. Answer benchmark | `test_answer_eval.py` (citation/refusal scoring, metrics isolation) |
 
 Additional coverage: RRF ordering, exact-code format insensitivity, lexical gate, dangerous-instruction
 blocking, metrics persistence, empty retrieval, empty questions.
@@ -460,22 +603,53 @@ To capture the remaining pages locally, run the app and screenshot
 
 ## Limitations
 
-- **Text only.** No OCR (scanned manuals are rejected with a clear message), no table/figure
-  understanding. Tables are flattened into text, which can weaken numeric answers.
+- **Text only.** No OCR (scanned manuals are rejected with a clear message), no figure
+  understanding. Detected tables are rendered one row per line with the column headings repeated
+  (see `ingestion/pdf_loader.py`), which keeps rows attached to their labels, but a drawing or a
+  scanned table is still invisible.
+- **Unnamed questions across manuals.** When several manuals are indexed and the question names
+  no device, the rank-1 chunk can come from the other manual (temperature, battery and alarm topics
+  exist in most device manuals). Pick the manual in **Search in**, or name the model: a model
+  number that only one manual mentions scopes the search to it automatically.
+- **Terse specification pages.** A page whose spec list is split into a full chunk and a short
+  repeated-footer chunk can lose one slot in the top 5 to the duplicate. The right page is
+  retrieved; the specific line may be the sixth chunk.
 - **Local, single user.** No authentication, no multi-tenant isolation, no concurrency guarantees
   beyond ChromaDB's client. Do not expose the port to an untrusted network.
 - **Retrieval is the ceiling.** If the correct passage is not retrieved, the answer will be a
   refusal; recall depends on chunking, embedding model and threshold tuning per corpus.
 - **Lexical gate trade-off.** Requiring a query term in the passages prevents answering off-topic
   questions but can refuse heavily paraphrased questions; configurable via `REQUIRE_LEXICAL_SUPPORT`.
-- **Small benchmark.** 12 cases on one synthetic manual demonstrate the wiring and methodology, not
-  general accuracy on real-world corpora.
+- **Benchmark size.** 45 cases (41 positive, 4 unanswerable) over two manuals demonstrate the
+  wiring and methodology; they are not a substitute for validation on your own corpus.
 - **Extractive mode is not synthesis.** Without a Gemini key you get verbatim excerpts, not a
   composed answer.
-- **No conversation memory.** Each question is answered independently; follow-ups must be
-  self-contained.
+- **Short conversation memory.** Follow-ups are resolved from the last few turns
+  (`FOLLOWUP_HISTORY_TURNS`). Without Gemini the fallback only carries the previous question's
+  vocabulary, so long chains of vague follow-ups ("and that one?") work best with a key.
 - **Model downloads** require internet on first use; reranker models are only fetched when enabled.
 - Verified on Windows 11 + Python 3.12 (CPU). macOS/Linux should work but were not exercised here.
+
+---
+
+## Deployment
+
+The app runs unchanged on **Streamlit Community Cloud** (free):
+
+1. Push the repository to GitHub. `.env`, `data/chroma/`, `data/documents.json` and
+   `data/metrics.json` are git-ignored, so no key or local index is uploaded — check with
+   `git status` before pushing.
+2. On <https://share.streamlit.io> → **Create app** → pick the repo, branch and `app.py`; under
+   **Advanced settings** choose Python 3.12.
+3. In **Secrets**, paste the contents of `.streamlit/secrets.toml.example` with your real key. The
+   app copies Streamlit secrets into environment variables at start-up, so `config.py` needs no
+   changes.
+4. Deploy. On first start the empty knowledge base indexes the demo manual automatically.
+
+Notes: the first boot downloads `all-MiniLM-L6-v2` (~90 MB). Streamlit Cloud storage is
+ephemeral, so manuals uploaded there disappear when the app restarts — upload your manuals after
+each restart, or keep the hosted app as a demo on the bundled manual. Upload only documentation you
+are allowed to share publicly.
 
 ---
 
@@ -495,7 +669,7 @@ To capture the remaining pages locally, run the app and screenshot
 
 ## Future enhancements
 
-- OCR pipeline for scanned manuals; table-aware extraction.
+- OCR pipeline for scanned manuals.
 - Section/heading-aware chunking and document-structure metadata.
 - Streaming answers with inline passage previews (PDF page thumbnails).
 - Larger, domain-specific evaluation set and automated regression thresholds (e.g. RAGAS-style

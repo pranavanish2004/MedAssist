@@ -5,7 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 from pipeline import MedAssistEngine
-from ui.theme import hero, render_answer, section_title
+from ui.theme import document_scope_selector, hero, render_answer, section_title
 
 SUGGESTIONS = [
     "What preventive maintenance is scheduled every 12 months?",
@@ -33,6 +33,8 @@ def render(engine: MedAssistEngine) -> None:
         if columns[index % 2].button(suggestion, key=f"maintenance_{index}", width="stretch"):
             st.session_state["maintenance_question"] = suggestion
 
+    doc_ids = document_scope_selector(engine, key="maintenance_scope", label="Device manual")
+
     with st.form("maintenance_form"):
         question = st.text_area(
             "Maintenance question",
@@ -48,7 +50,7 @@ def render(engine: MedAssistEngine) -> None:
             return
         with st.spinner("Checking the maintenance documentation…"):
             try:
-                bundle = engine.maintenance_ask(question.strip())
+                bundle = engine.maintenance_ask(question.strip(), doc_ids=doc_ids)
             except ValueError as exc:
                 st.error(str(exc))
                 return

@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+.streamlit/secrets.toml
 
 # Python
 __pycache__/
@@ -28,3 +29,9 @@ pip_install.log
 Thumbs.db
 
 data/samples/
+
+# Local backups and benchmark output
+_backup*
+answer_eval_report.json
+test_results.txt
+_to_delete/

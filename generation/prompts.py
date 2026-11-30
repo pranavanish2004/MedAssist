@@ -93,8 +93,13 @@ def build_context_block(passages: Sequence[RetrievedPassage], max_chars: int = 9
     return "\n\n".join(blocks) if blocks else "(no passages retrieved)"
 
 
-def build_user_prompt(question: str, passages: Sequence[RetrievedPassage], task: str = "qa") -> str:
-    context = build_context_block(passages)
+def build_user_prompt(
+    question: str,
+    passages: Sequence[RetrievedPassage],
+    task: str = "qa",
+    max_chars: int = 9000,
+) -> str:
+    context = build_context_block(passages, max_chars=max_chars)
     addendum = TASK_ADDENDA.get(task, "")
     return f"""CONTEXT PASSAGES
 ================
@@ -111,12 +116,19 @@ INSTRUCTIONS
 {addendum}""".strip()
 
 
-def build_error_code_prompt(code: str, device_hint: str | None, passages: Sequence[RetrievedPassage]) -> str:
+def build_error_code_prompt(
+    code: str,
+    device_hint: str | None,
+    passages: Sequence[RetrievedPassage],
+    max_chars: int = 9000,
+) -> str:
     question = f"Explain error code {code.strip()} and its documented troubleshooting procedure."
     if device_hint:
         question += f" Device: {device_hint.strip()}."
-    return build_user_prompt(question, passages, task="error_code")
+    return build_user_prompt(question, passages, task="error_code", max_chars=max_chars)
 
 
-def build_maintenance_prompt(question: str, passages: Sequence[RetrievedPassage]) -> str:
-    return build_user_prompt(question, passages, task="maintenance")
+def build_maintenance_prompt(
+    question: str, passages: Sequence[RetrievedPassage], max_chars: int = 9000
+) -> str:
+    return build_user_prompt(question, passages, task="maintenance", max_chars=max_chars)

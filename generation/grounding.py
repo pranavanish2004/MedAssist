@@ -15,6 +15,7 @@ from typing import Sequence
 from config import Settings
 from generation.prompts import INSUFFICIENT_EVIDENCE_MARKER
 from retrieval.keyword_search import lexical_coverage
+from retrieval.query_analysis import EvidenceSignals
 from retrieval.schema import RetrievedPassage
 
 logger = logging.getLogger(__name__)
@@ -79,15 +80,17 @@ class GroundingReport:
     escalation_note: str = ""
     exact_code_found: bool | None = None
     lexical_coverage: float = 1.0
+    evidence_summary: str = ""
 
     @property
     def summary(self) -> str:
         status = "sufficient" if self.is_sufficient else "insufficient"
-        return (
+        base = (
             f"{status} evidence · best match {self.max_similarity:.2f} "
             f"(threshold {self.threshold:.2f}) · {self.supporting_passages} supporting passage(s) "
             f"· query-term coverage {self.lexical_coverage:.0%}"
         )
+        return f"{base} · {self.evidence_summary}" if self.evidence_summary else base
 
 
 @dataclass
@@ -121,8 +124,17 @@ class GroundingValidator:
         task: str = "qa",
         exact_code_found: bool | None = None,
         query: str = "",
+        evidence: EvidenceSignals | None = None,
     ) -> GroundingReport:
+        """Decide whether the retrieved passages support an answer.
+
+        ``evidence`` carries query-level facts computed by the retriever (unmatched
+        identifiers, distinctive-term matches, literal alarm labels). It lets the gate reject
+        a question about a device the manuals never mention even when a paraphrase happens to
+        score well semantically - without lowering any similarity threshold.
+        """
         threshold = self.settings.min_retrieval_score
+        evidence_summary = evidence.summary if evidence else ""
         min_support = max(1, self.settings.min_supporting_passages)
         coverage = lexical_coverage(query, " ".join(p.text for p in passages[:3])) if query else 1.0
 
@@ -184,6 +196,65 @@ class GroundingValidator:
                 lexical_coverage=coverage,
             )
 
+        # A question that names a model/part/code the retrieved manuals never mention cannot be
+        # answered from them: the paraphrase match is about a similar *kind* of device.
+        if (
+            evidence is not None
+            and self.settings.require_known_identifiers
+            and evidence.unmatched_identifiers
+        ):
+            names = ", ".join(evidence.unmatched_identifiers)
+            return GroundingReport(
+                is_sufficient=False,
+                reason=(
+                    f"The question refers to '{names}', which does not appear anywhere in the "
+                    "retrieved manual passages. The indexed documentation does not cover it."
+                ),
+                max_similarity=best,
+                supporting_passages=supporting,
+                threshold=threshold,
+                min_support=min_support,
+                requires_escalation=True,
+                escalation_note=(
+                    "Confirm the device model and upload the matching service manual before "
+                    "attempting a procedure."
+                ),
+                exact_code_found=exact_code_found,
+                lexical_coverage=coverage,
+                evidence_summary=evidence_summary,
+            )
+
+        # Require one *specific* term from the question, not just a generic word such as
+        # "monitor" that every page of every manual contains.
+        if (
+            evidence is not None
+            and self.settings.require_distinctive_term
+            and evidence.distinctive_terms
+            and not evidence.matched_distinctive_terms
+        ):
+            missing = ", ".join(evidence.distinctive_terms[:6])
+            return GroundingReport(
+                is_sufficient=False,
+                reason=(
+                    f"None of the question's specific terms ({missing}) appear in the retrieved "
+                    f"passages, and the best semantic similarity ({best:.2f}) is below the "
+                    f"lexical bypass ({self.settings.lexical_bypass_similarity:.2f}). "
+                    "The manuals likely do not cover this topic."
+                ),
+                max_similarity=best,
+                supporting_passages=supporting,
+                threshold=threshold,
+                min_support=min_support,
+                requires_escalation=True,
+                escalation_note=(
+                    "Ask a qualified technician or the manufacturer when the manuals do not "
+                    "cover the situation."
+                ),
+                exact_code_found=exact_code_found,
+                lexical_coverage=coverage,
+                evidence_summary=evidence_summary,
+            )
+
         # Semantic similarity alone is not proof: require the question's vocabulary to appear
         # in the passages unless the semantic match is unusually strong.
         if (
@@ -209,6 +280,7 @@ class GroundingValidator:
                 ),
                 exact_code_found=exact_code_found,
                 lexical_coverage=coverage,
+                evidence_summary=evidence_summary,
             )
 
         escalation = task in {"maintenance", "error_code"} and safety_context
@@ -228,6 +300,7 @@ class GroundingValidator:
             ),
             exact_code_found=exact_code_found,
             lexical_coverage=coverage,
+            evidence_summary=evidence_summary,
         )
 
     # ------------------------------------------------------------- fallbacks
@@ -365,19 +438,22 @@ def build_extractive_answer(
     passages: Sequence[RetrievedPassage],
     max_passages: int = 3,
     heading: str = "Documented excerpts",
+    reason: str = "no language model configured",
+    footer: str = (
+        "_These are verbatim manual excerpts, not a synthesised answer. Add a `GEMINI_API_KEY` "
+        "to enable grounded LLM answers._"
+    ),
 ) -> str:
     """Deterministic, citation-preserving answer used when no LLM is available."""
     if not passages:
         return "No documented passages were retrieved."
 
-    lines = [f"**{heading}** (extractive mode — no language model configured):"]
+    lines = [f"**{heading}** (extractive mode — {reason}):"]
     for index, passage in enumerate(passages[:max_passages], start=1):
         excerpt = " ".join(passage.text.split())
         if len(excerpt) > 600:
             excerpt = excerpt[:600].rsplit(" ", 1)[0] + " …"
         lines.append(f"**[S{index}] {passage.citation}**\n\n> {excerpt}")
-    lines.append(
-        "_These are verbatim manual excerpts, not a synthesised answer. Add a `GEMINI_API_KEY` "
-        "to enable grounded LLM answers._"
-    )
+    if footer:
+        lines.append(footer)
     return "\n\n".join(lines)

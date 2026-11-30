@@ -1,0 +1,391 @@
+{
+  "description": "Philips IntelliVue MP5 service manual retrieval set (PDF page numbers).",
+  "dataset": "NLvTgUmdeHAbEx4I.pdf",
+  "cases": [
+    {
+      "id": "fn-measurements",
+      "category": "functionality",
+      "question": "Which measurement connections does the monitor have?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        15,
+        16
+      ],
+      "expected_terms": [
+        "measurement connections"
+      ]
+    },
+    {
+      "id": "fn-hardware-blocks",
+      "category": "functionality",
+      "question": "What hardware building blocks make up the monitoring system?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        16
+      ],
+      "expected_terms": [
+        "hardware building blocks"
+      ]
+    },
+    {
+      "id": "fn-acdc",
+      "category": "functionality",
+      "question": "How does the monitor convert AC power to DC?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        18
+      ],
+      "expected_terms": [
+        "ac/dc converter"
+      ]
+    },
+    {
+      "id": "spec-temperature",
+      "category": "specifications",
+      "question": "What is the operating temperature range of the monitor?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        249
+      ],
+      "expected_terms": [
+        "0 to 40"
+      ]
+    },
+    {
+      "id": "spec-humidity",
+      "category": "specifications",
+      "question": "What humidity range is specified for operating conditions?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        249
+      ],
+      "expected_terms": [
+        "95%"
+      ]
+    },
+    {
+      "id": "spec-display",
+      "category": "specifications",
+      "question": "What type of display does the IntelliVue MP5 use?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        17
+      ],
+      "expected_terms": [
+        "8.4"
+      ]
+    },
+    {
+      "id": "code-status-log",
+      "category": "error codes",
+      "question": "How do I view the status log of logged system reboots?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        144
+      ],
+      "expected_terms": [
+        "status log"
+      ]
+    },
+    {
+      "id": "code-inop",
+      "category": "error codes",
+      "question": "What does an INOP message mean?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        136,
+        25
+      ],
+      "expected_terms": [
+        "inop"
+      ]
+    },
+    {
+      "id": "code-equip-malf",
+      "category": "error codes",
+      "question": "What does the CO2 EQUIP MALF message indicate?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        136
+      ],
+      "expected_terms": [
+        "equip malf"
+      ]
+    },
+    {
+      "id": "alarm-speaker-malfunction",
+      "category": "alarms",
+      "question": "What does SPEAKER MALFUNCTION mean?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "speaker"
+      ]
+    },
+    {
+      "id": "alarm-no-sound",
+      "category": "alarms",
+      "question": "Alarm occurs but no alarm sound is issued. Why?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "no alarm sound"
+      ]
+    },
+    {
+      "id": "alarm-volume",
+      "category": "alarms",
+      "question": "What should I do if the alarm volume is set to zero?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "volume set to 0"
+      ]
+    },
+    {
+      "id": "ts-speaker-causes",
+      "category": "speaker/hardware troubleshooting",
+      "question": "What are the possible causes when the speaker is defective?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "speaker defective"
+      ]
+    },
+    {
+      "id": "ts-speaker-remedy",
+      "category": "speaker/hardware troubleshooting",
+      "question": "How do I fix a disconnected speaker cable?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "reconnect speaker cable"
+      ]
+    },
+    {
+      "id": "ts-amplifier",
+      "category": "speaker/hardware troubleshooting",
+      "question": "Which board should be replaced if the sound amplifier fails?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "main board"
+      ]
+    },
+    {
+      "id": "bat-handling",
+      "category": "battery",
+      "question": "How should the battery be handled and maintained?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        105
+      ],
+      "expected_terms": [
+        "battery handling"
+      ]
+    },
+    {
+      "id": "bat-disposal",
+      "category": "battery",
+      "question": "How should used batteries be disposed of?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        105
+      ],
+      "expected_terms": [
+        "disposal"
+      ]
+    },
+    {
+      "id": "bat-conditioning",
+      "category": "battery",
+      "question": "What does the manual say about battery conditioning?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        108,
+        109
+      ],
+      "expected_terms": [
+        "conditioning"
+      ]
+    },
+    {
+      "id": "ecg-leads",
+      "category": "ecg",
+      "question": "Which ECG leads are used with the monitor?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        25,
+        42
+      ],
+      "expected_terms": [
+        "lead"
+      ]
+    },
+    {
+      "id": "ecg-inop",
+      "category": "ecg",
+      "question": "Which ECG message is listed as an individual parameter INOP?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        136
+      ],
+      "expected_terms": [
+        "ecg equip malf"
+      ]
+    },
+    {
+      "id": "pm-frequency",
+      "category": "preventive maintenance",
+      "question": "How often should NBP performance be tested?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        33,
+        34
+      ],
+      "expected_terms": [
+        "two years"
+      ]
+    },
+    {
+      "id": "pm-timetable",
+      "category": "preventive maintenance",
+      "question": "What does the suggested testing timetable recommend?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        33
+      ],
+      "expected_terms": [
+        "suggested testing timetable"
+      ]
+    },
+    {
+      "id": "pm-when",
+      "category": "preventive maintenance",
+      "question": "Which tests must be performed after a repair?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        34
+      ],
+      "expected_terms": [
+        "when to perform tests"
+      ]
+    },
+    {
+      "id": "tbl-alarm-table",
+      "category": "tables",
+      "question": "Show the alarm tone troubleshooting table.",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "possible causes"
+      ]
+    },
+    {
+      "id": "tbl-nbp-tools",
+      "category": "tables",
+      "question": "Which tools are required for the NBP performance test?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        84,
+        85
+      ],
+      "expected_terms": [
+        "reference manometer"
+      ]
+    },
+    {
+      "id": "tbl-calkey",
+      "category": "tables",
+      "question": "What should be replaced if the CalKey is defective?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        137
+      ],
+      "expected_terms": [
+        "calkey"
+      ]
+    },
+    {
+      "id": "para-speaker-plain",
+      "category": "paraphrases",
+      "question": "Speaker is not working.",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "speaker"
+      ]
+    },
+    {
+      "id": "para-speaker-sound",
+      "category": "paraphrases",
+      "question": "Why is my monitor not producing any sound?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "sound"
+      ]
+    },
+    {
+      "id": "para-speaker-service",
+      "category": "paraphrases",
+      "question": "What does the service manual recommend when the speaker fails?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        135
+      ],
+      "expected_terms": [
+        "speaker"
+      ]
+    },
+    {
+      "id": "para-nbp",
+      "category": "paraphrases",
+      "question": "How is non-invasive blood pressure measured?",
+      "expected_document": "NLvTgUmdeHAbEx4I.pdf",
+      "expected_pages": [
+        83,
+        84
+      ],
+      "expected_terms": [
+        "nbp"
+      ]
+    },
+    {
+      "id": "none-mx800",
+      "category": "unsupported",
+      "question": "What is the firmware checksum algorithm used by the IntelliVue MX800?",
+      "expect_no_match": true
+    },
+    {
+      "id": "none-ventilator",
+      "category": "unsupported",
+      "question": "How do I calibrate the Dräger Evita ventilator?",
+      "expect_no_match": true
+    },
+    {
+      "id": "none-other-vendor",
+      "category": "unsupported",
+      "question": "What are the warranty terms for the Mindray BeneVision monitor?",
+      "expect_no_match": true
+    }
+  ]
+}

@@ -80,7 +80,7 @@ def render(engine: MedAssistEngine) -> None:
             ("Min. retrieval score", f"{stats['min_retrieval_score']:.2f}"),
         ]
         st.dataframe(
-            [{"Setting": key, "Value": value} for key, value in rows],
+            [{"Setting": key, "Value": str(value)} for key, value in rows],
             width="stretch",
             hide_index=True,
         )

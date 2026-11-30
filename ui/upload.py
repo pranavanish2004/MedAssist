@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import streamlit as st
 
 from pipeline import MedAssistEngine
 from ui.theme import format_timestamp, hero, section_title
-
-SAMPLE_DIR = Path(__file__).resolve().parent.parent / "data" / "samples"
 
 
 def _render_results(results: list[dict]) -> None:
@@ -92,25 +88,23 @@ def render(engine: MedAssistEngine) -> None:
         section_title("Ingestion results")
         _render_results(st.session_state["upload_results"])
 
-    sample_files = sorted(SAMPLE_DIR.glob("*.pdf")) if SAMPLE_DIR.exists() else []
-    if sample_files:
-        with st.expander("Demo manual", expanded=False):
-            st.caption(
-                "A synthetic infusion-pump service manual is bundled for trying MedAssist without "
-                "your own documentation."
+    with st.expander("Demo manual", expanded=False):
+        st.caption(
+            "A synthetic infusion-pump service manual (fictional MX-500) is bundled for trying "
+            "MedAssist without your own documentation. It is generated on demand if missing."
+        )
+        if st.button("Index demo manual", key="index_sample"):
+            with st.spinner("Generating and indexing the demo manual…"):
+                result = engine.index_demo_manual()
+            _render_results(
+                [
+                    {
+                        "status": result.status,
+                        "document_name": result.document_name,
+                        "message": result.message,
+                    }
+                ]
             )
-            if st.button("Index demo manual", key="index_sample"):
-                data = sample_files[0].read_bytes()
-                result = engine.ingest_pdf(data, sample_files[0].name)
-                _render_results(
-                    [
-                        {
-                            "status": result.status,
-                            "document_name": result.document_name,
-                            "message": result.message,
-                        }
-                    ]
-                )
 
     section_title("Document library")
     documents = engine.list_documents()
@@ -121,7 +115,8 @@ def render(engine: MedAssistEngine) -> None:
     st.dataframe(
         [
             {
-                "Document": record.document_name,
+                "Document": record.display_name,
+                "File": record.document_name,
                 "Pages": record.page_count,
                 "Chunks": record.chunk_count,
                 "Chunk size": record.chunk_size,
@@ -138,3 +133,19 @@ def render(engine: MedAssistEngine) -> None:
         "Documents are de-duplicated by SHA-256 content hash, so uploading the same file twice "
         "does not create duplicate chunks."
     )
+
+    with st.expander("Rename a document", expanded=False):
+        st.caption(
+            "Give a manual a readable name (for example 'Philips IntelliVue MP5 Service Manual'). "
+            "It is used in citations and device selectors; the index is not rebuilt."
+        )
+        names = {record.doc_id: record.display_name for record in documents}
+        col_a, col_b = st.columns([1, 1])
+        doc_id = col_a.selectbox(
+            "Document", list(names), format_func=lambda value: names[value], key="rename_doc"
+        )
+        new_title = col_b.text_input("Display name", value=names.get(doc_id, ""), key=f"rename_title_{doc_id}")
+        if st.button("Save name", key="rename_save"):
+            engine.rename_document(doc_id, new_title)
+            st.success("Name saved.")
+            st.rerun()

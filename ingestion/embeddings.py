@@ -26,7 +26,13 @@ def _load_sentence_transformer(model_name: str):
     from sentence_transformers import SentenceTransformer
 
     logger.info("Loading embedding model %s", model_name)
-    return SentenceTransformer(model_name)
+    try:
+        # Use the locally cached copy without contacting Hugging Face; this avoids slow
+        # network checks (and the HF_TOKEN warning) on every start once the model is cached.
+        return SentenceTransformer(model_name, local_files_only=True)
+    except Exception:
+        logger.info("Model %s not cached yet; downloading it once from Hugging Face", model_name)
+        return SentenceTransformer(model_name)
 
 
 class Embedder:

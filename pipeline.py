@@ -11,10 +11,11 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 from config import Settings, get_settings
 from evaluation.rag_metrics import MetricsRecorder, QueryMetric, utc_timestamp
+from generation.followup import RewriteResult, rewrite_followup
 from generation.gemini import GeminiGenerator, GenerationError
 from generation.grounding import (
     AnswerValidation,
@@ -38,14 +39,14 @@ from ingestion.vector_store import (
     VectorStore,
     VectorStoreError,
 )
-from retrieval.hybrid_search import HybridRetriever, reciprocal_rank_fusion
+from retrieval.hybrid_search import HybridRetriever, RetrievalDiagnostics, reciprocal_rank_fusion
 from retrieval.keyword_search import (
     KeywordRetriever,
     extract_error_codes,
     normalise_code,
 )
 from retrieval.reranker import Reranker
-from retrieval.schema import RetrievedPassage
+from retrieval.schema import RetrievedPassage, passage_from_chunk
 from retrieval.vector_search import VectorRetriever
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,23 @@ class AnswerBundle:
     exact_code_found: bool | None = None
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
+    diagnostics: RetrievalDiagnostics | None = None
+    # Multi-turn chat: what the user typed vs. the standalone question that was retrieved.
+    original_question: str = ""
+    rewrite_method: str = "none"  # none | gemini | heuristic
+    # Manuals the question was restricted to (empty = all) and why.
+    scope_doc_ids: list[str] = field(default_factory=list)
+    scope_reason: str = ""
+    # doc_id -> display title, so citations can show "Philips IntelliVue MP5" instead of a hash name.
+    document_titles: dict[str, str] = field(default_factory=dict)
+
+    def source_label(self, passage: RetrievedPassage) -> str:
+        name = self.document_titles.get(passage.doc_id) or passage.document_name
+        return f"{name}, p. {passage.page_number}"
+
+    @property
+    def rewritten(self) -> bool:
+        return self.rewrite_method != "none" and self.original_question != self.question
 
     @property
     def answered(self) -> bool:
@@ -133,6 +151,8 @@ class MedAssistEngine:
         self.generator = GeminiGenerator(self.settings)
         self.grounding = GroundingValidator(self.settings)
         self.metrics = MetricsRecorder(self.settings.metrics_file)
+        # Benchmarks switch this off so evaluation runs do not pollute the runtime dashboard.
+        self.record_metrics = True
 
     # ------------------------------------------------------------------ ingest
     def ingest_pdf(
@@ -202,6 +222,51 @@ class MedAssistEngine:
             elapsed_ms=elapsed,
         )
 
+    def index_demo_manual(self) -> IngestionResult:
+        """Index the bundled synthetic MX-500 manual, generating the PDF first if needed."""
+        from scripts.generate_sample_manual import DEFAULT_OUTPUT, build_manual
+
+        path = DEFAULT_OUTPUT
+        if not path.exists():
+            build_manual(path)
+        return self.ingest_pdf(path.read_bytes(), path.name)
+
+    def ensure_demo_content(self) -> IngestionResult | None:
+        """On an empty knowledge base, index the demo manual (if ``AUTO_INDEX_DEMO``)."""
+        if not self.settings.auto_index_demo or self.registry.all():
+            return None
+        try:
+            result = self.index_demo_manual()
+        except Exception as exc:  # a missing demo must never stop the app from starting
+            logger.warning("Demo manual could not be indexed: %s", exc)
+            return None
+        logger.info("Empty knowledge base: %s", result.message)
+        return result
+
+    def warm_up(self) -> None:
+        """Load the embedding model and build indexes before the first user query.
+
+        Without this, the first query pays for torch/model initialization (seconds) and the
+        retrieval latency recorded in the dashboard includes that one-off cost.
+        """
+        try:
+            self.store.count()
+        except VectorStoreError as exc:
+            logger.warning("Vector store not ready during warm-up: %s", exc)
+        try:
+            self.embedder.embed_query("medassist warm-up")
+        except Exception as exc:  # warm-up must never prevent the app from starting
+            logger.warning("Embedding warm-up skipped: %s", exc)
+        try:
+            self.keyword_retriever.indexed_chunks
+        except Exception as exc:
+            logger.warning("BM25 warm-up skipped: %s", exc)
+        if self.reranker is not None:
+            try:
+                self.reranker.model
+            except Exception as exc:
+                logger.warning("Reranker warm-up skipped: %s", exc)
+
     def discover_error_codes(self, limit: int = 40) -> list[tuple[str, int]]:
         """Scan the index for manufacturer-style error codes and count occurrences.
 
@@ -235,7 +300,26 @@ class MedAssistEngine:
     def list_documents(self) -> list[DocumentRecord]:
         return self.registry.all()
 
+    def rename_document(self, doc_id: str, title: str | None) -> DocumentRecord | None:
+        """Set the display title used in selectors and citations (no re-indexing needed)."""
+        return self.registry.set_title(doc_id, title)
+
+    def document_titles(self) -> dict[str, str]:
+        try:
+            return {record.doc_id: record.display_name for record in self.registry.all()}
+        except Exception as exc:  # display names are cosmetic
+            logger.debug("Could not read document titles: %s", exc)
+            return {}
+
     # --------------------------------------------------------------- answering
+    def contextualise(self, question: str, history: Sequence[Any] | None = None) -> RewriteResult:
+        """Turn a follow-up ("how do I clear it?") into a standalone question."""
+        question = (question or "").strip()
+        if not history or not self.settings.enable_followup_rewrite:
+            return RewriteResult(question, "none")
+        turns = list(history)[-max(1, int(self.settings.followup_history_turns)):]
+        return rewrite_followup(question, turns, generator=self.generator)
+
     def ask(
         self,
         question: str,
@@ -243,16 +327,32 @@ class MedAssistEngine:
         top_k: int | None = None,
         use_reranker: bool | None = None,
         device_hint: str | None = None,
+        doc_ids: Sequence[str] | None = None,
+        history: Sequence[Any] | None = None,
     ) -> AnswerBundle:
-        question = (question or "").strip()
-        if len(question) < 3:
+        """Answer one question from the manuals.
+
+        ``doc_ids`` restricts retrieval to specific manuals; ``history`` holds earlier
+        ``{"question", "answer"}`` turns so follow-up questions can be resolved.
+        """
+        original = (question or "").strip()
+        if len(original) < 3:
             raise ValueError("Please enter a longer question.")
 
+        rewrite = self.contextualise(original, history)
+        question = rewrite.question or original
+        if device_hint and device_hint.strip() and device_hint.strip().lower() not in question.lower():
+            question = f"{question} ({device_hint.strip()})"
+        extras = {"original_question": original, "rewrite_method": rewrite.method}
+
         retrieval = self.hybrid_retriever.retrieve(
-            question, top_k=top_k, use_reranker=use_reranker
+            question, top_k=top_k, use_reranker=use_reranker, doc_ids=doc_ids
         )
+        extras.update(scope_doc_ids=retrieval.scope_doc_ids, scope_reason=retrieval.scope_reason)
         passages = retrieval.passages
-        report = self.grounding.validate(passages, task=task, query=question)
+        report = self.grounding.validate(
+            passages, task=task, query=question, evidence=retrieval.evidence
+        )
 
         if not report.is_sufficient:
             answer = self.grounding.fallback_answer(report, task=task)
@@ -272,11 +372,17 @@ class MedAssistEngine:
                 generation_ms=0.0,
                 mode="refused",
                 exact_code_found=report.exact_code_found,
-                warnings=screen_question(question),
+                warnings=screen_question(original),
                 error=None,
+                diagnostics=retrieval.diagnostics,
+                extras=extras,
             )
 
-        prompt = build_user_prompt(question, passages, task=task)
+        # Only the answering context is widened; the gate above saw exactly the retrieved top-k.
+        passages = self._expand_context(passages)
+        prompt = build_user_prompt(
+            question, passages, task=task, max_chars=self.settings.max_context_chars
+        )
         return self._generate_and_finish(
             question=question,
             task=task,
@@ -284,7 +390,9 @@ class MedAssistEngine:
             passages=passages,
             report=report,
             retrieval_ms=retrieval.retrieval_ms,
-            notes=screen_question(question),
+            notes=screen_question(original),
+            diagnostics=retrieval.diagnostics,
+            extras=extras,
         )
 
     def lookup_error_code(
@@ -292,6 +400,7 @@ class MedAssistEngine:
         code: str,
         device_hint: str | None = None,
         top_k: int | None = None,
+        doc_ids: Sequence[str] | None = None,
     ) -> AnswerBundle:
         """Exact-code lookup fused with semantic context; never invents a meaning."""
         code = (code or "").strip()
@@ -300,11 +409,18 @@ class MedAssistEngine:
         top_k = max(1, top_k or self.settings.hybrid_top_k)
 
         started = time.perf_counter()
-        exact_hits = self.keyword_retriever.search_exact_code(code, top_k=top_k * 2)
+        scope = [doc_id for doc_id in (doc_ids or []) if doc_id] or None
+        exact_hits = self.keyword_retriever.search_exact_code(code, top_k=top_k * 2, doc_ids=scope)
         query = f"error code {code} description cause alarm troubleshooting procedure"
         if device_hint:
             query += f" {device_hint}"
-        semantic_hits = self.vector_retriever.search(query, top_k=self.settings.vector_top_k)
+        semantic_hits = self.vector_retriever.search(
+            query, top_k=self.settings.vector_top_k, doc_ids=scope
+        )
+        extras = {
+            "scope_doc_ids": list(scope or []),
+            "scope_reason": "selected by user" if scope else "",
+        }
 
         fused = reciprocal_rank_fusion(
             [(exact_hits, 3.0), (semantic_hits, 1.0)],
@@ -339,9 +455,12 @@ class MedAssistEngine:
                 exact_code_found=exact_found,
                 warnings=[],
                 error=None,
+                extras=extras,
             )
 
-        prompt = build_error_code_prompt(code, device_hint, passages)
+        prompt = build_error_code_prompt(
+            code, device_hint, passages, max_chars=self.settings.max_context_chars
+        )
         return self._generate_and_finish(
             question=question,
             task="error_code",
@@ -351,17 +470,26 @@ class MedAssistEngine:
             retrieval_ms=retrieval_ms,
             notes=[],
             exact_code_found=exact_found,
+            extras=extras,
         )
 
-    def maintenance_ask(self, question: str, top_k: int | None = None) -> AnswerBundle:
+    def maintenance_ask(
+        self,
+        question: str,
+        top_k: int | None = None,
+        doc_ids: Sequence[str] | None = None,
+    ) -> AnswerBundle:
         """Maintenance questions use the same grounded pipeline with a stricter task prompt."""
         question = (question or "").strip()
         if len(question) < 3:
             raise ValueError("Please describe the maintenance task you need information about.")
 
-        retrieval = self.hybrid_retriever.retrieve(question, top_k=top_k)
+        retrieval = self.hybrid_retriever.retrieve(question, top_k=top_k, doc_ids=doc_ids)
+        extras = {"scope_doc_ids": retrieval.scope_doc_ids, "scope_reason": retrieval.scope_reason}
         passages = retrieval.passages
-        report = self.grounding.validate(passages, task="maintenance", query=question)
+        report = self.grounding.validate(
+            passages, task="maintenance", query=question, evidence=retrieval.evidence
+        )
 
         if not report.is_sufficient:
             answer = self.grounding.fallback_answer(report, task="maintenance")
@@ -383,9 +511,14 @@ class MedAssistEngine:
                 exact_code_found=None,
                 warnings=[],
                 error=None,
+                diagnostics=retrieval.diagnostics,
+                extras=extras,
             )
 
-        prompt = build_maintenance_prompt(question, passages)
+        passages = self._expand_context(passages)
+        prompt = build_maintenance_prompt(
+            question, passages, max_chars=self.settings.max_context_chars
+        )
         return self._generate_and_finish(
             question=question,
             task="maintenance",
@@ -394,7 +527,64 @@ class MedAssistEngine:
             report=report,
             retrieval_ms=retrieval.retrieval_ms,
             notes=[],
+            diagnostics=retrieval.diagnostics,
+            extras=extras,
         )
+
+    # ------------------------------------------------------------ context arms
+    def _page_neighbours(self, passage: RetrievedPassage, window: int) -> list[RetrievedPassage]:
+        """Adjacent chunks of the same page (same citation), for table continuity."""
+        try:
+            chunks = self.store.chunks_for_page(passage.doc_id, passage.page_number)
+        except (VectorStoreError, ValueError, TypeError) as exc:
+            logger.debug("Neighbour expansion skipped: %s", exc)
+            return []
+        try:
+            index = int(passage.metadata.get("chunk_index"))
+        except (TypeError, ValueError):
+            return []
+
+        neighbours: list[RetrievedPassage] = []
+        for chunk in chunks:
+            if chunk.get("chunk_id") == passage.chunk_id:
+                continue
+            try:
+                position = int(chunk.get("metadata", {}).get("chunk_index"))
+            except (TypeError, ValueError):
+                continue
+            if abs(position - index) <= window:
+                neighbours.append(passage_from_chunk(chunk))
+        neighbours.sort(key=lambda item: int(item.metadata.get("chunk_index", 0)))
+        return neighbours
+
+    def _expand_context(self, passages: list[RetrievedPassage]) -> list[RetrievedPassage]:
+        """Append neighbouring chunks of the best pages so split tables stay intact."""
+        window = max(0, int(self.settings.context_neighbour_chunks))
+        if window == 0 or not passages:
+            return list(passages)
+
+        # Every retrieved passage must survive; neighbours are appended afterwards. Expanding
+        # inside the first loop could fill the budget with one page's chunks and silently drop
+        # the rest of the retrieved evidence before it ever reached the prompt.
+        expanded: list[RetrievedPassage] = []
+        seen: set[str] = set()
+        for passage in passages:
+            if passage.chunk_id not in seen:
+                expanded.append(passage)
+                seen.add(passage.chunk_id)
+
+        # Give every retrieved passage its neighbour budget, otherwise the first pages consume
+        # the whole allowance and a split table on the last page is never completed.
+        limit = len(expanded) * (1 + window)
+        for passage in passages:
+            for neighbour in self._page_neighbours(passage, window):
+                if len(expanded) >= limit:
+                    return expanded
+                if neighbour.chunk_id in seen:
+                    continue
+                expanded.append(neighbour)
+                seen.add(neighbour.chunk_id)
+        return expanded
 
     # ------------------------------------------------------------- generation
     def _generate_and_finish(
@@ -407,6 +597,8 @@ class MedAssistEngine:
         retrieval_ms: float,
         notes: list[str],
         exact_code_found: bool | None = None,
+        diagnostics: RetrievalDiagnostics | None = None,
+        extras: dict[str, Any] | None = None,
     ) -> AnswerBundle:
         generation_ms = 0.0
         mode = "gemini"
@@ -429,10 +621,18 @@ class MedAssistEngine:
                 answer = build_extractive_answer(
                     passages,
                     heading="Grounded fallback: documented excerpts",
+                    reason="Gemini was unavailable for this question",
+                    footer=(
+                        "_These are verbatim manual excerpts, not a synthesised answer. "
+                        "Ask again in a moment for a Gemini answer._"
+                    ),
                 )
                 mode = "extractive"
                 model = "extractive"
-                error = f"Gemini request failed: {exc} Showing verbatim manual excerpts instead."
+                detail = str(exc)
+                if not detail.lower().startswith("gemini"):
+                    detail = f"Gemini request failed: {detail}"
+                error = f"{detail} Showing verbatim manual excerpts instead."
 
         validation = validate_answer(
             answer,
@@ -461,6 +661,8 @@ class MedAssistEngine:
             exact_code_found=exact_code_found,
             warnings=warnings,
             error=error,
+            diagnostics=diagnostics,
+            extras=extras,
         )
 
     def _finish(
@@ -478,7 +680,10 @@ class MedAssistEngine:
         error: str | None,
         model: str | None = None,
         exact_code_found: bool | None = None,
+        diagnostics: RetrievalDiagnostics | None = None,
+        extras: dict[str, Any] | None = None,
     ) -> AnswerBundle:
+        extras = dict(extras or {})
         bundle = AnswerBundle(
             question=question,
             task=task,
@@ -493,7 +698,15 @@ class MedAssistEngine:
             exact_code_found=exact_code_found,
             warnings=warnings,
             error=error,
+            diagnostics=diagnostics,
+            original_question=str(extras.get("original_question") or question),
+            rewrite_method=str(extras.get("rewrite_method") or "none"),
+            scope_doc_ids=list(extras.get("scope_doc_ids") or []),
+            scope_reason=str(extras.get("scope_reason") or ""),
+            document_titles=self.document_titles(),
         )
+        if not self.record_metrics:
+            return bundle
         try:
             self.metrics.record(
                 QueryMetric(

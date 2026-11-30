@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Sequence
 
 from ingestion.embeddings import Embedder
 from ingestion.vector_store import VectorStore
@@ -19,14 +20,19 @@ class VectorRetriever:
         self.store = store
         self.embedder = embedder
 
-    def search(self, query: str, top_k: int = 8) -> list[RetrievedPassage]:
+    def search(
+        self,
+        query: str,
+        top_k: int = 8,
+        doc_ids: Sequence[str] | None = None,
+    ) -> list[RetrievedPassage]:
         query = (query or "").strip()
         if not query:
             return []
 
         started = time.perf_counter()
         embedding = self.embedder.embed_query(query)
-        hits = self.store.query(embedding, top_k=top_k)
+        hits = self.store.query(embedding, top_k=top_k, doc_ids=doc_ids)
         elapsed = (time.perf_counter() - started) * 1000
 
         passages = [
@@ -36,6 +42,8 @@ class VectorRetriever:
         logger.info("Vector search '%s' -> %s hits in %.0f ms", query[:60], len(passages), elapsed)
         return passages
 
-    def search_many(self, query: str, top_k: int = 8) -> list[RetrievedPassage]:
+    def search_many(
+        self, query: str, top_k: int = 8, doc_ids: Sequence[str] | None = None
+    ) -> list[RetrievedPassage]:
         """Alias kept for readability in scripts and tests."""
-        return self.search(query, top_k=top_k)
+        return self.search(query, top_k=top_k, doc_ids=doc_ids)

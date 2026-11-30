@@ -38,6 +38,11 @@ class DocumentRecord:
     chunk_size: int | None = None
     chunk_overlap: int | None = None
 
+    @property
+    def display_name(self) -> str:
+        """Human-friendly name: the title if one is known, otherwise the file name."""
+        return (self.title or "").strip() or self.document_name
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -109,6 +114,17 @@ class DocumentRegistry:
             records = self._read()
             records[record.doc_id] = record
             self._write(records)
+
+    def set_title(self, doc_id: str, title: str | None) -> DocumentRecord | None:
+        """Rename a document for display (citations, selectors) without re-indexing it."""
+        with self._lock:
+            records = self._read()
+            record = records.get(doc_id)
+            if record is None:
+                return None
+            record.title = (title or "").strip() or None
+            self._write(records)
+            return record
 
     def remove(self, doc_id: str) -> None:
         with self._lock:
@@ -198,16 +214,31 @@ class VectorStore:
         except Exception as exc:
             raise VectorStoreError(f"Could not count indexed chunks: {exc}") from exc
 
-    def query(self, embedding: np.ndarray, top_k: int) -> list[dict[str, Any]]:
-        """Return the nearest chunks with cosine similarity in ``score``."""
+    def query(
+        self,
+        embedding: np.ndarray,
+        top_k: int,
+        doc_ids: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return the nearest chunks with cosine similarity in ``score``.
+
+        ``doc_ids`` restricts the search to those documents (device scoping); ``None`` or an
+        empty list searches the whole collection.
+        """
         top_k = max(1, top_k)
-        if self.count() == 0:
+        total = self.count()
+        if total == 0:
             return []
+        kwargs: dict[str, Any] = {}
+        scope = [doc_id for doc_id in (doc_ids or []) if doc_id]
+        if scope:
+            kwargs["where"] = {"doc_id": scope[0]} if len(scope) == 1 else {"doc_id": {"$in": scope}}
         try:
             result = self.collection.query(
                 query_embeddings=[embedding.tolist()],
-                n_results=top_k,
+                n_results=min(top_k, total),
                 include=["documents", "metadatas", "distances"],
+                **kwargs,
             )
         except Exception as exc:
             raise VectorStoreError(f"ChromaDB query failed: {exc}") from exc
@@ -229,6 +260,32 @@ class VectorStore:
                 }
             )
         return hits
+
+    def chunks_for_page(self, doc_id: str, page_number: int) -> list[dict[str, Any]]:
+        """Every chunk of one page, ordered by chunk index (used for neighbour context)."""
+        if not doc_id:
+            return []
+        try:
+            result = self.collection.get(
+                where={"$and": [{"doc_id": doc_id}, {"page_number": int(page_number)}]},
+                include=["documents", "metadatas"],
+            )
+        except Exception as exc:
+            raise VectorStoreError(f"Could not read chunks for page {page_number}: {exc}") from exc
+
+        ids = result.get("ids") or []
+        documents = result.get("documents") or []
+        metadatas = result.get("metadatas") or []
+        chunks = [
+            {
+                "chunk_id": chunk_id,
+                "text": text or "",
+                "metadata": metadata or {},
+            }
+            for chunk_id, text, metadata in zip(ids, documents, metadatas)
+        ]
+        chunks.sort(key=lambda chunk: int(chunk["metadata"].get("chunk_index", 0)))
+        return chunks
 
     def all_chunks(self) -> list[dict[str, Any]]:
         """Return every stored chunk; used to build the BM25 index."""

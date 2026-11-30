@@ -72,7 +72,9 @@ def _case_matches(case: EvalCase, passage) -> bool:
     if case.expected_pages and passage.page_number not in case.expected_pages:
         return False
     if case.expected_terms:
-        text = (passage.text or "").lower()
+        # PDF extraction keeps line breaks inside table cells, so compare on collapsed
+        # whitespace instead of failing a label because "no alarm\nsound" wraps.
+        text = " ".join((passage.text or "").split()).lower()
         if not any(term in text for term in case.expected_terms):
             return False
     return bool(case.expected_pages or case.expected_terms or case.expected_document)
@@ -83,8 +85,13 @@ def run_evaluation(
     cases: Sequence[EvalCase],
     top_k: int = 5,
     use_reranker: bool | None = None,
+    use_evidence: bool = True,
 ) -> dict[str, Any]:
-    """Run every case through the real hybrid retriever and score the ranked list."""
+    """Run every case through the real hybrid retriever and score the ranked list.
+
+    ``use_evidence=False`` reproduces the pre-audit behaviour, where the grounding gate only
+    saw the passages and the question (no query-level evidence signals).
+    """
     rows: list[EvalRow] = []
     for case in cases:
         result = engine.hybrid_retriever.retrieve(
@@ -95,7 +102,12 @@ def run_evaluation(
         if case.expect_no_match:
             # Score the real grounding gate, not just the raw similarity, so that this case
             # reflects what the application would actually do with the question.
-            report = engine.grounding.validate(passages, task="qa", query=case.question)
+            report = engine.grounding.validate(
+                passages,
+                task="qa",
+                query=case.question,
+                evidence=result.evidence if use_evidence else None,
+            )
             best = report.max_similarity
             hit = not report.is_sufficient
             rank = 1 if hit else None
@@ -105,7 +117,7 @@ def run_evaluation(
                 None,
             )
             hit = rank is not None
-            best = max((passage.vector_score or 0.0 for passage in passages), default=0.0)
+            best = max((passage.similarity for passage in passages), default=0.0)
 
         expected_label = "no relevant passage" if case.expect_no_match else (
             f"{case.expected_document or 'any document'}, pages {case.expected_pages or 'any'}"

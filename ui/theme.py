@@ -225,6 +225,7 @@ def render_passages(
     passages: Sequence[RetrievedPassage],
     expanded: bool = False,
     label: str = "Retrieved sources",
+    titles: dict[str, str] | None = None,
 ) -> None:
     """Collapsible list of source passages with document, page and scores."""
     if not passages:
@@ -238,7 +239,7 @@ def render_passages(
                 snippet = snippet[:700].rsplit(" ", 1)[0] + " …"
             st.markdown(
                 f'<div class="ma-pill">S{index}</div>'
-                f"<strong>{html.escape(passage.document_name)}</strong>"
+                f"<strong>{html.escape((titles or {}).get(passage.doc_id) or passage.document_name)}</strong>"
                 f'<span class="ma-source"> · page {passage.page_number} · '
                 f"score {passage.similarity:.3f} · {html.escape(passage.score_label)}</span>"
                 f'<div class="ma-quote">{html.escape(snippet)}</div>',
@@ -249,6 +250,19 @@ def render_passages(
 def render_answer(bundle: AnswerBundle, expanded_sources: bool = False) -> None:
     """Standard answer rendering: badges, text, warnings, sources, citations table."""
     answer_header(bundle)
+    titles = getattr(bundle, "document_titles", None) or {}
+    context_notes: list[str] = []
+    if getattr(bundle, "rewritten", False):
+        method = "Gemini" if bundle.rewrite_method == "gemini" else "conversation context"
+        context_notes.append(
+            f"Follow-up interpreted as: <em>{html.escape(bundle.question)}</em> ({method})"
+        )
+    if getattr(bundle, "scope_doc_ids", None):
+        names = ", ".join(titles.get(doc_id, doc_id) for doc_id in bundle.scope_doc_ids)
+        reason = bundle.scope_reason or "scoped"
+        context_notes.append(f"Searched only: {html.escape(names)} ({html.escape(reason)})")
+    for note in context_notes:
+        st.markdown(f'<span class="ma-source">{note}</span>', unsafe_allow_html=True)
     st.markdown(bundle.answer)
 
     if bundle.warnings:
@@ -259,7 +273,7 @@ def render_answer(bundle: AnswerBundle, expanded_sources: bool = False) -> None:
         unsafe_allow_html=True,
     )
 
-    render_passages(bundle.passages, expanded=expanded_sources)
+    render_passages(bundle.passages, expanded=expanded_sources, titles=titles)
 
     if bundle.citations:
         with st.expander("Citation table", expanded=False):
@@ -267,7 +281,10 @@ def render_answer(bundle: AnswerBundle, expanded_sources: bool = False) -> None:
                 [
                     {
                         "Ref": citation["label"],
-                        "Document": citation["document_name"],
+                        "Document": titles.get(
+                            bundle.passages[int(citation["label"][1:]) - 1].doc_id,
+                            citation["document_name"],
+                        ),
                         "Page": citation["page_number"],
                         "Similarity": round(citation["similarity"], 3),
                         "Semantic": citation["vector_score"],
@@ -301,3 +318,26 @@ def sources_dataframe(passages: Sequence[RetrievedPassage]) -> list[dict]:
         }
         for index, passage in enumerate(passages, start=1)
     ]
+
+
+ALL_MANUALS = "All indexed manuals"
+
+
+def document_scope_selector(engine, key: str, label: str = "Search in") -> list[str]:
+    """Selectbox restricting retrieval to one manual. Returns ``[]`` for all manuals."""
+    documents = engine.list_documents()
+    if len(documents) < 2:
+        return []
+    options = [ALL_MANUALS] + [record.doc_id for record in documents]
+    names = {record.doc_id: record.display_name for record in documents}
+    choice = st.selectbox(
+        label,
+        options,
+        format_func=lambda value: value if value == ALL_MANUALS else names.get(value, value),
+        key=key,
+        help=(
+            "Restrict answers to one device manual. With 'All indexed manuals', a question that "
+            "names a model number only one manual mentions is scoped automatically."
+        ),
+    )
+    return [] if choice == ALL_MANUALS else [choice]

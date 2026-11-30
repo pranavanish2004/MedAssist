@@ -12,12 +12,15 @@ from dataclasses import dataclass
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from ingestion.pdf_loader import LoadedDocument, PdfPage
+from ingestion.pdf_loader import TABLE_CLOSE, TABLE_OPEN, LoadedDocument, PdfPage
 
 logger = logging.getLogger(__name__)
 
 # Chunks shorter than this are almost always headers/footers and add retrieval noise.
 MIN_CHUNK_CHARS = 40
+
+# One table block as produced by ``pdf_loader.page_text_with_tables``.
+_TABLE_BLOCK = re.compile(re.escape(TABLE_OPEN) + r"(.*?)" + re.escape(TABLE_CLOSE), re.S)
 
 
 @dataclass(frozen=True)
@@ -42,10 +45,51 @@ class Chunk:
 
 
 def _clean_chunk(text: str) -> str:
-    text = text.replace("\x00", "")
+    text = text.replace("\x00", "").replace(TABLE_OPEN, "").replace(TABLE_CLOSE, "")
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def split_segments(text: str) -> list[tuple[str, str]]:
+    """Split page text into flow text and table blocks (see ``pdf_loader.TABLE_OPEN``)."""
+    segments: list[tuple[str, str]] = []
+    position = 0
+    for match in _TABLE_BLOCK.finditer(text or ""):
+        if match.start() > position:
+            segments.append(("text", text[position : match.start()]))
+        body = match.group(1).strip()
+        if body:
+            segments.append(("table", body))
+        position = match.end()
+    if position < len(text or ""):
+        segments.append(("text", text[position:]))
+    return [(kind, body) for kind, body in segments if body.strip()]
+
+
+def split_table(body: str, chunk_size: int) -> list[str]:
+    """Keep a table intact; if it is long, split by rows and repeat the header row."""
+    lines = [line for line in body.splitlines() if line.strip()]
+    if not lines:
+        return []
+    total = sum(len(line) + 1 for line in lines)
+    if total <= max(chunk_size, chunk_size * 2):
+        return ["\n".join(lines)]
+
+    header, rows = lines[0], lines[1:]
+    pieces: list[str] = []
+    current: list[str] = [header]
+    size = len(header) + 1
+    for row in rows:
+        if size + len(row) + 1 > chunk_size and len(current) > 1:
+            pieces.append("\n".join(current))
+            current = [header]
+            size = len(header) + 1
+        current.append(row)
+        size += len(row) + 1
+    if len(current) > 1:
+        pieces.append("\n".join(current))
+    return pieces
 
 
 def _make_splitter(chunk_size: int, chunk_overlap: int) -> RecursiveCharacterTextSplitter:
@@ -70,13 +114,26 @@ def chunk_page(
     chunk_overlap: int,
     start_index: int = 0,
 ) -> list[Chunk]:
-    """Split a single page into chunks, preserving page provenance."""
+    """Split a single page into chunks, preserving page provenance and table integrity.
+
+    Tables are emitted as whole blocks (split by rows with the header repeated only when they
+    exceed the chunk budget) so a row can never end up separated from its column headings.
+    """
     splitter = _make_splitter(chunk_size, chunk_overlap)
-    pieces = splitter.split_text(page.text)
+    pieces: list[tuple[str, bool]] = []
+    for kind, body in split_segments(page.text):
+        if kind == "table":
+            pieces.extend((piece, True) for piece in split_table(body, chunk_size))
+        else:
+            pieces.extend((piece, False) for piece in splitter.split_text(body))
+
     chunks: list[Chunk] = []
-    for offset, piece in enumerate(pieces):
+    for piece, is_table in pieces:
         text = _clean_chunk(piece)
-        if len(text) < MIN_CHUNK_CHARS:
+        # A short table row is still valuable evidence, so the header/footer filter is skipped.
+        if len(text) < MIN_CHUNK_CHARS and not is_table:
+            continue
+        if not text:
             continue
         index = start_index + len(chunks)
         chunks.append(

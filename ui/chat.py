@@ -5,7 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 from pipeline import AnswerBundle, MedAssistEngine
-from ui.theme import hero, render_answer, section_title
+from ui.theme import document_scope_selector, hero, render_answer, section_title
 
 SUGGESTIONS = [
     "How do I clear an occlusion alarm?",
@@ -17,6 +17,20 @@ SUGGESTIONS = [
 
 def _init_state() -> None:
     st.session_state.setdefault("chat_messages", [])
+
+
+def _history(messages: list[dict]) -> list[dict]:
+    """Previous question/answer turns for follow-up resolution.
+
+    The *standalone* question of each answered turn is used, so a chain of follow-ups
+    ("and the battery?" -> "how often?") keeps its subject.
+    """
+    turns: list[dict] = []
+    for message in messages:
+        if message["role"] == "assistant":
+            bundle: AnswerBundle = message["bundle"]
+            turns.append({"question": bundle.question, "answer": bundle.answer})
+    return turns
 
 
 def render(engine: MedAssistEngine) -> None:
@@ -45,6 +59,15 @@ def render(engine: MedAssistEngine) -> None:
             "Cross-encoder reranking",
             value=engine.settings.enable_reranker,
             help="Adds a second-stage relevance model on top of RRF fusion.",
+        )
+        doc_ids = document_scope_selector(engine, key="chat_scope")
+        use_history = st.toggle(
+            "Follow-up questions",
+            value=engine.settings.enable_followup_rewrite,
+            help=(
+                "Resolve questions such as 'how do I clear it?' using the previous turns "
+                "before searching the manuals."
+            ),
         )
         if st.button("Clear conversation", width="stretch"):
             st.session_state["chat_messages"] = []
@@ -81,7 +104,14 @@ def render(engine: MedAssistEngine) -> None:
     with st.chat_message("assistant", avatar="🩺"):
         with st.spinner("Retrieving manual passages and grounding the answer…"):
             try:
-                bundle = engine.ask(question, top_k=top_k, use_reranker=use_reranker)
+                history = _history(st.session_state["chat_messages"][:-1]) if use_history else None
+                bundle = engine.ask(
+                    question,
+                    top_k=top_k,
+                    use_reranker=use_reranker,
+                    doc_ids=doc_ids,
+                    history=history,
+                )
             except ValueError as exc:
                 st.error(str(exc))
                 st.session_state["chat_messages"].pop()

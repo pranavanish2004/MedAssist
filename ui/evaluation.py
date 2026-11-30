@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import streamlit as st
 
+from evaluation.answer_eval import run_answer_evaluation
 from evaluation.rag_metrics import aggregate_sources
 from evaluation.test_retrieval import load_dataset, run_evaluation
 from pipeline import MedAssistEngine
@@ -80,8 +83,8 @@ def render(engine: MedAssistEngine) -> None:
         st.dataframe(
             [
                 {"Setting": "Embedding model", "Value": stats["embedding_model"]},
-                {"Setting": "Chunk size", "Value": stats["chunk_size"]},
-                {"Setting": "Chunk overlap", "Value": stats["chunk_overlap"]},
+                {"Setting": "Chunk size", "Value": str(stats["chunk_size"])},
+                {"Setting": "Chunk overlap", "Value": str(stats["chunk_overlap"])},
                 {"Setting": "Min. retrieval score", "Value": f"{stats['min_retrieval_score']:.2f}"},
                 {"Setting": "Reranker", "Value": stats["reranker_model"] if stats["reranker_enabled"] else "off"},
                 {"Setting": "LLM", "Value": stats["gemini_model"] if stats["gemini_configured"] else "not configured"},
@@ -100,31 +103,84 @@ def render(engine: MedAssistEngine) -> None:
 
     st.divider()
     _render_retrieval_benchmark(engine)
+    st.divider()
+    _render_answer_benchmark(engine)
+
+
+def _dataset_files(engine: MedAssistEngine) -> list[Path]:
+    folder = engine.settings.eval_dataset_file.parent
+    return sorted(folder.glob("eval_*.json")) if folder.exists() else []
+
+
+def _load_cases(engine: MedAssistEngine, paths: list[Path]):
+    """Load the chosen datasets, keeping only cases whose manual is indexed."""
+    indexed = {record.document_name for record in engine.list_documents()}
+    cases, skipped = [], 0
+    for path in paths:
+        for case in load_dataset(path):
+            if case.expect_no_match or not case.expected_document or case.expected_document in indexed:
+                cases.append(case)
+            else:
+                skipped += 1
+    return cases, skipped
+
+
+def _dataset_picker(engine: MedAssistEngine, key: str) -> list[Path]:
+    files = _dataset_files(engine)
+    if not files:
+        return []
+    return st.multiselect(
+        "Datasets",
+        files,
+        default=[files[0]] if engine.settings.eval_dataset_file not in files else [engine.settings.eval_dataset_file],
+        format_func=lambda path: path.name,
+        key=key,
+    )
 
 
 def _render_retrieval_benchmark(engine: MedAssistEngine) -> None:
     section_title("Retrieval benchmark")
     st.caption(
-        "Runs the hand-labelled cases in `evaluation/eval_questions.json` through the same hybrid "
-        "retriever used by the app and measures hit-rate and MRR against expected pages."
+        "Runs hand-labelled cases through the same hybrid retriever used by the app and measures "
+        "hit-rate (recall@k) and MRR against the expected PDF pages. Cases whose manual is not "
+        "indexed are skipped."
     )
 
+    datasets = _dataset_picker(engine, key="eval_datasets")
     col_a, col_b, col_c = st.columns([1, 1, 2])
     top_k = col_a.number_input("Top-k", min_value=1, max_value=10, value=5, key="eval_top_k")
     rerank = col_b.toggle("Rerank", value=False, key="eval_rerank")
+    scoping = col_b.toggle(
+        "Auto device scoping",
+        value=engine.settings.auto_scope_documents,
+        key="eval_scoping",
+        help="Compare retrieval with and without automatic single-manual scoping.",
+    )
     if col_c.button("Run retrieval benchmark", type="primary", key="run_eval"):
         if not engine.list_documents():
             st.error("Index a manual before running the benchmark.")
             return
         try:
-            cases = load_dataset(engine.settings.eval_dataset_file)
+            cases, skipped = _load_cases(engine, datasets)
         except (FileNotFoundError, ValueError) as exc:
             st.error(f"Could not load the evaluation dataset: {exc}")
             return
-        with st.spinner("Evaluating retrieval…"):
-            st.session_state["eval_report"] = run_evaluation(
-                engine, cases, top_k=int(top_k), use_reranker=bool(rerank)
-            )
+        if skipped:
+            st.info(f"Skipped {skipped} case(s) whose manual is not indexed.")
+        if not cases:
+            st.error("No runnable cases in the selected datasets.")
+            return
+        from dataclasses import replace
+
+        original = engine.hybrid_retriever.settings
+        engine.hybrid_retriever.settings = replace(original, auto_scope_documents=bool(scoping))
+        try:
+            with st.spinner("Evaluating retrieval…"):
+                st.session_state["eval_report"] = run_evaluation(
+                    engine, cases, top_k=int(top_k), use_reranker=bool(rerank)
+                )
+        finally:
+            engine.hybrid_retriever.settings = original
 
     report = st.session_state.get("eval_report")
     if not report:
@@ -149,6 +205,104 @@ def _render_retrieval_benchmark(engine: MedAssistEngine) -> None:
                 "Top citation": row["top_citation"],
             }
             for row in report["cases"]
+        ],
+        width="stretch",
+        hide_index=True,
+    )
+
+
+def _percent(value) -> str:
+    return "n/a" if value is None else f"{value:.0%}"
+
+
+def _render_answer_benchmark(engine: MedAssistEngine) -> None:
+    section_title("Answer quality benchmark")
+    st.caption(
+        "Runs every case through the full pipeline (retrieval, grounding gate, generation, "
+        "citation check) and scores what the user would see: citation precision (cited pages "
+        "that are the expected pages), refusal accuracy on unanswerable questions and, with "
+        "Gemini, an LLM-judged faithfulness score. Benchmark queries are not added to the "
+        "runtime metrics above."
+    )
+    if not engine.generator.available:
+        st.info(
+            "No GEMINI_API_KEY: answers run in extractive mode, so citation numbers measure the "
+            "retrieval and grounding layers only and faithfulness is not judged.",
+            icon="🔑",
+        )
+
+    datasets = _dataset_picker(engine, key="answer_eval_datasets")
+    col_a, col_b, col_c = st.columns([1, 1, 2])
+    judge = col_a.toggle(
+        "Faithfulness judge",
+        value=False,
+        disabled=not engine.generator.available,
+        key="answer_eval_judge",
+        help="Second Gemini call per answer that checks each cited claim against its source.",
+    )
+    delay = col_b.number_input(
+        "Delay between questions (s)",
+        min_value=0.0,
+        max_value=30.0,
+        value=4.0 if engine.generator.available else 0.0,
+        step=1.0,
+        key="answer_eval_delay",
+        help="Keeps the run under free-tier Gemini rate limits.",
+    )
+    if col_c.button("Run answer benchmark", type="primary", key="run_answer_eval"):
+        if not engine.list_documents():
+            st.error("Index a manual before running the benchmark.")
+            return
+        cases, skipped = _load_cases(engine, datasets)
+        if skipped:
+            st.info(f"Skipped {skipped} case(s) whose manual is not indexed.")
+        if not cases:
+            st.error("No runnable cases in the selected datasets.")
+            return
+        bar = st.progress(0.0, text="Answering benchmark questions…")
+        report = run_answer_evaluation(
+            engine,
+            cases,
+            judge=bool(judge),
+            delay_seconds=float(delay),
+            progress=lambda done, total: bar.progress(done / total, text=f"{done}/{total} questions"),
+        )
+        bar.empty()
+        st.session_state["answer_eval_report"] = report
+
+    report = st.session_state.get("answer_eval_report")
+    if not report:
+        return
+
+    metric_cards(
+        [
+            ("Citation precision", _percent(report["citation_precision"]), "cited pages that are expected pages"),
+            ("Citation hit rate", _percent(report["citation_hit_rate"]), "answers citing an expected page"),
+            ("Refusal accuracy", _percent(report["refusal_accuracy"]), f"{report['unanswerable']} unanswerable cases"),
+            ("Answer rate", _percent(report["answer_rate"]), f"{report['answerable']} answerable cases"),
+            ("Faithfulness", _percent(report["faithfulness"]), f"{report['judged_answers']} judged answers"),
+            ("Avg end-to-end", format_ms(report["avg_latency_ms"]), f"p95 {format_ms(report['p95_latency_ms'])}"),
+        ]
+    )
+    st.dataframe(
+        [
+            {
+                "Case": row["id"],
+                "Question": row["question"],
+                "Mode": row["mode"],
+                "Outcome": (
+                    ("✅ refused" if row["correct_refusal"] else "❌ answered")
+                    if row["expect_no_match"]
+                    else ("⚠️ refused" if not row["answered"] else ("✅" if row["citation_hit"] else "❌"))
+                ),
+                "Correct citations": f"{row['correct_citations']}/{len(row['cited_labels'])}",
+                "Faithful claims": (
+                    "" if row["claims"] is None else f"{row['supported_claims']}/{row['claims']}"
+                ),
+                "Cited": "; ".join(row["cited_sources"]),
+                "Latency (ms)": row["total_ms"],
+            }
+            for row in report["results"]
         ],
         width="stretch",
         hide_index=True,

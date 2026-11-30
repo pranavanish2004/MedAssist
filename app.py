@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,27 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import streamlit as st  # noqa: E402
+
+
+def _export_streamlit_secrets() -> None:
+    """Expose Streamlit secrets (Streamlit Cloud, HF Spaces) as environment variables.
+
+    ``config.py`` reads settings from the environment / ``.env``; on a hosted deployment the
+    Gemini key lives in ``st.secrets`` instead. Real environment variables keep priority.
+    """
+    candidates = (BASE_DIR / ".streamlit" / "secrets.toml", Path.home() / ".streamlit" / "secrets.toml")
+    if not any(path.exists() for path in candidates):
+        return  # local run: .env is used (Streamlit Cloud also exports secrets as env vars)
+    try:
+        items = dict(st.secrets)
+    except Exception:  # malformed secrets file - fall back to the environment
+        return
+    for key, value in items.items():
+        if isinstance(value, (str, int, float, bool)) and key not in os.environ:
+            os.environ[key] = str(value)
+
+
+_export_streamlit_secrets()
 
 from config import get_settings  # noqa: E402
 from pipeline import MedAssistEngine  # noqa: E402
@@ -44,7 +66,12 @@ inject_css()
 
 @st.cache_resource(show_spinner="Opening the MedAssist knowledge base…")
 def get_engine() -> MedAssistEngine:
-    return MedAssistEngine(get_settings())
+    engine = MedAssistEngine(get_settings())
+    engine.ensure_demo_content()
+    # Load the embedding model and BM25 index now, while the "Opening the knowledge base"
+    # spinner is showing, instead of during the first question.
+    engine.warm_up()
+    return engine
 
 
 def sidebar(engine: MedAssistEngine) -> str:

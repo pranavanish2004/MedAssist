@@ -30,9 +30,13 @@ def main(argv: list[str] | None = None) -> int:
     pdf_path = Path(args[0]) if args else DEFAULT_PDF
 
     if not pdf_path.exists():
-        print(f"PDF not found: {pdf_path}")
-        print("Run 'python scripts/generate_sample_manual.py' to create the demo manual.")
-        return 2
+        if pdf_path != DEFAULT_PDF:
+            print(f"PDF not found: {pdf_path}")
+            return 2
+        from scripts.generate_sample_manual import build_manual
+
+        build_manual(DEFAULT_PDF)
+        print(f"Generated the demo manual at {DEFAULT_PDF}")
 
     engine = MedAssistEngine(get_settings())
     result = engine.ingest_pdf(pdf_path.read_bytes(), pdf_path.name)

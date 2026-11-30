@@ -40,8 +40,15 @@ def render(engine: MedAssistEngine) -> None:
             help="Codes are matched literally; similar-looking codes are never substituted.",
         )
         documents = engine.list_documents()
-        device_options = ["(no device filter)"] + [record.document_name for record in documents]
-        device = col_b.selectbox("Limit context to a device manual", device_options, index=0)
+        names = {record.doc_id: record.display_name for record in documents}
+        device_options = ["(all manuals)"] + [record.doc_id for record in documents]
+        device = col_b.selectbox(
+            "Limit the lookup to a device manual",
+            device_options,
+            index=0,
+            format_func=lambda value: names.get(value, value),
+            help="Only this manual is searched, so a code shared by two devices is not mixed up.",
+        )
         submitted = st.form_submit_button("Analyse error code", type="primary")
 
     if not submitted:
@@ -57,10 +64,11 @@ def render(engine: MedAssistEngine) -> None:
         st.error("Please enter an error code.")
         return
 
-    hint = None if device == device_options[0] else device
+    scope = [] if device == device_options[0] else [device]
+    hint = names.get(device) if scope else None
     with st.spinner(f"Searching documentation for {code.strip()}…"):
         try:
-            bundle = engine.lookup_error_code(code.strip(), device_hint=hint)
+            bundle = engine.lookup_error_code(code.strip(), device_hint=hint, doc_ids=scope)
         except ValueError as exc:
             st.error(str(exc))
             return
